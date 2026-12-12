@@ -131,7 +131,7 @@ tr.gain td{padding-top:0;text-align:left}
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '1.0.8';
+const APP_VERSION = '1.0.9';
 const KEY = 'liftlog.v1';
 const GROUPS = ['Push', 'Pull', 'Legs', 'Core'];
 const DEFAULTS = {
@@ -167,7 +167,7 @@ function defaultExercises() { const out = []; for (const g of GROUPS) for (const
 const REST_DEFAULTS = [60, 90, 120, 180];
 const REST_CHOICES = [30, 45, 60, 75, 90, 120, 150, 180, 240, 300];
 const REST_DROP = 15 * 60000; // a rest timer left running this long past its target is dropped
-function freshState() { return { v: 1, unit: 'lb', exercises: defaultExercises(), splits: [], activeSplitId: null, sessions: [], active: null, lastBackup: null, hideInstall: false, restDefault: 90, restSound: true, repsV: 1, calc: {} }; }
+function freshState() { return { v: 1, unit: 'lb', exercises: defaultExercises(), splits: [], activeSplitId: null, sessions: [], active: null, lastBackup: null, hideInstall: false, restDefault: 90, restSound: true, repsV: 1, calc: {}, gb: gbBlank() }; }
 function valid(d) { return !!d && d.v === 1 && Array.isArray(d.exercises) && Array.isArray(d.splits) && Array.isArray(d.sessions); }
 function normalize(d) {
   const have = new Set(d.exercises.map(e => e.id));
@@ -177,6 +177,8 @@ function normalize(d) {
   if (!(d.restDefault > 0)) d.restDefault = 90;
   d.restSound = d.restSound !== false;
   if (!d.calc || typeof d.calc !== 'object' || Array.isArray(d.calc)) d.calc = {};
+  const g = d.gb && typeof d.gb === 'object' ? d.gb : {};
+  d.gb = { ...gbBlank(), link: typeof g.link === 'string' ? g.link : '', at: g.at > 0 ? g.at : null, count: g.count > 0 ? g.count : 0, sum: typeof g.sum === 'string' ? g.sum : '', conflict: g.conflict && g.conflict.have > 0 ? g.conflict : null };
   if (!d.repsV) { // 1.0.7, once: blank rep targets get the suggested range (clearing one later sticks)
     for (const sp of d.splits) for (const day of sp.days || []) for (const it of day.items || []) if (blank(it.reps)) it.reps = repsFor(it.exId);
     if (d.active) for (const en of d.active.entries || []) {
@@ -311,7 +313,8 @@ function chartSvg(pts, label) {
 
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = () => navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
-const backupDue = () => S.sessions.length >= 3 && (!S.lastBackup || Date.now() - S.lastBackup > 21 * 864e5);
+const lastSafe = () => Math.max(S.lastBackup || 0, S.gb.at || 0);
+const backupDue = () => S.sessions.length >= 3 && (!lastSafe() || Date.now() - lastSafe() > 21 * 864e5);
 
 // ---------- views ----------
 function chips(list, on, action) { return '<div class="chips">' + list.map(g => `<button class="chip ${g === on ? 'on' : ''}" data-a="${action}" data-g="${esc(g)}">${esc(g)}</button>`).join('') + '</div>'; }
@@ -339,7 +342,8 @@ function viewToday() {
     }
   }
   b += `<button class="btn block" data-a="start-empty">Start an empty workout</button>`;
-  if (backupDue()) b += `<div class="card" style="margin-top:14px"><h3>Time for a backup</h3><p class="small muted">Last backup: ${S.lastBackup ? fmtDate(S.lastBackup) : 'never'}. Your workouts live only on this phone.</p><button class="btn block" data-a="export">Save a backup</button></div>`;
+  if (S.gb.conflict) b += `<div class="card" style="margin-top:14px">${gbConflictHtml()}</div>`;
+  if (backupDue()) b += `<div class="card" style="margin-top:14px"><h3>Time for a backup</h3><p class="small muted">Last backup: ${lastSafe() ? fmtDate(lastSafe()) : 'never'}. ${S.gb.link ? 'Your Google backup has stopped saving. Check it in Settings.' : 'Your workouts live only on this phone.'}</p><button class="btn block" data-a="export">Save a backup</button></div>`;
   const recent = sessionsSorted().slice(0, 3);
   if (recent.length) b += `<h2>Recent</h2><div class="card list">` + recent.map(sessionRow).join('') + `</div>`;
   return { title: 'Today', right: `<button class="btn ghost sm" data-a="open-settings">Settings</button>`, body: b };
@@ -496,7 +500,8 @@ function viewSettings() {
     `</div><div class="small">Beep when rest is over</div><div class="chips">` +
     [['on', true], ['off', false]].map(([l, v]) => `<button class="chip ${S.restSound === v ? 'on' : ''}" data-a="rest-sound" data-v="${l}">${l === 'on' ? 'On' : 'Off'}</button>`).join('') +
     `</div><p class="small muted">The beep plays while Lift Log is open on screen, and the screen stays on during rest so it can. Silent mode mutes the beep, so the screen also flashes green when rest is over. A locked phone can't beep or flash, and iPhones can't vibrate for web apps.</p></div>`;
-  b += `<div class="card"><h3>Backup</h3><p class="small muted">Your workouts are stored only on this phone. Save a backup now and then: it goes wherever you choose, like Files or iCloud Drive. Restoring replaces everything on this phone.</p><p class="small">Last backup: <b>${S.lastBackup ? fmtDate(S.lastBackup) : 'never'}</b></p><button class="btn primary block" data-a="export">Save a backup</button><button class="btn block" data-a="import">Restore from a backup</button></div>`;
+  b += `<div class="card"><h3>Google backup</h3>${gbCardHtml()}</div>`;
+  b += `<div class="card"><h3>Backup</h3><p class="small muted">${S.gb.link ? 'You can also save a copy yourself' : 'Your workouts are stored only on this phone. Save a backup now and then'}: it goes wherever you choose, like Files or iCloud Drive. Restoring replaces everything on this phone.</p><p class="small">Last backup: <b>${S.lastBackup ? fmtDate(S.lastBackup) : 'never'}</b></p><button class="btn primary block" data-a="export">Save a backup</button><button class="btn block" data-a="import">Restore from a backup</button></div>`;
   b += `<div class="card"><h3>About</h3><p class="small muted">Lift Log ${APP_VERSION}. ${S.sessions.length} workout${S.sessions.length === 1 ? '' : 's'}, ${S.exercises.length} exercise${S.exercises.length === 1 ? '' : 's'}.${ui.persisted === true ? ' Storage: kept by the browser.' : ''}</p></div>`;
   b += `<button class="btn danger block" data-a="erase">Erase everything</button>`;
   return { title: 'Settings', right: '', body: b };
@@ -580,7 +585,7 @@ function renderRest() {
 }
 document.addEventListener('visibilitychange', () => {
   const r = S.active && S.active.rest;
-  if (document.visibilityState === 'visible') { if (r && !r.beeped) wakeOn(); renderRest(); }
+  if (document.visibilityState === 'visible') { if (r && !r.beeped) wakeOn(); renderRest(); gbSync(); }
 });
 let toastTimer = null;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600); }
@@ -677,6 +682,79 @@ function addCustomExercise(name, group) {
   S.exercises.push(e); return e;
 }
 
+// ---------- Google backup (1.0.9) ----------
+// A script in her own Google account keeps dated copies in her Drive (backup/Code.gs). It saves after each finished
+// workout and, with no workout in progress, on opening the app if anything changed. A web app can't save in the background.
+const GB_LINK = /https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec\?key=[0-9a-fA-F]{64}(?![\w-])/;
+function gbBlank() { return { link: '', at: null, count: 0, sum: '', err: '', conflict: null }; }
+let gbBusy = false, gbTried = 0;
+function gbSum() { const { gb, lastBackup, ...rest } = S; const t = JSON.stringify(rest); let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return t.length + '-' + (h >>> 0).toString(36); }
+const wordW = n => n + ' workout' + (n === 1 ? '' : 's');
+function gbShow() { if (ui.tab === 'today' && (ui.settings || !S.active)) render(); }
+async function gbCall(url, init) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 60000);
+  try { const r = await fetch(url, { ...init, redirect: 'follow', cache: 'no-store', signal: ctl.signal }); return JSON.parse(await r.text()); }
+  finally { clearTimeout(timer); }
+}
+const gbGet = (link, action) => gbCall(link + '&action=' + action, { method: 'GET' });
+function gbConflictHtml() {
+  const c = S.gb.conflict;
+  return `<h3>Check your Google backup</h3><p class="small muted">Your backup has ${wordW(c.have)}, and this phone has ${S.sessions.length}. Nothing was overwritten.</p><button class="btn block" data-a="gb-restore">Restore from Google</button><button class="btn block" data-a="gb-force">Save this phone as the newest backup</button>`;
+}
+function gbCardHtml() {
+  const g = S.gb;
+  if (!g.link) return `<p class="small muted">Saves a copy to your own Google Drive after each workout, so a new phone can get everything back. Your link is in the email called Lift Log backup link.</p><input class="txt" id="gbLink" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your backup link"><button class="btn primary block" data-a="gb-connect">Connect</button>`;
+  return `<p class="small">Last saved: <b>${g.at ? esc(fmtDate(g.at) + ', ' + fmtTime(g.at)) : 'not yet'}</b>${g.at ? ', ' + wordW(g.count) : ''}</p>${g.err ? `<p class="small" style="color:var(--danger)">${esc(g.err)}</p>` : ''}${g.conflict ? gbConflictHtml() : `<button class="btn primary block" data-a="gb-now">Back up now</button><button class="btn block" data-a="gb-restore">Restore from Google</button>`}<button class="btn ghost sm" style="margin-top:8px" data-a="gb-disconnect">Disconnect</button>`;
+}
+async function gbSync(o = {}) {
+  const g = S.gb; if (!g.link || gbBusy) return '';
+  if (!o.now && (S.active || Date.now() - gbTried < 60000)) return '';
+  const sum = gbSum(); if (!o.now && sum === g.sum) return '';
+  gbBusy = true; gbTried = Date.now();
+  const workouts = S.sessions.length, text = JSON.stringify({ app: 'liftlog', version: APP_VERSION, exportedAt: new Date().toISOString(), data: S });
+  let out = 'fail';
+  try {
+    const j = await gbCall(g.link, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: g.link.split('key=')[1], action: 'save', force: !!o.force, workouts, text }) });
+    if (j.ok) { g.at = j.at || Date.now(); g.count = workouts; g.sum = sum; g.err = ''; g.conflict = null; out = 'ok'; }
+    else if (j.code === 'smaller') { g.conflict = { have: j.have, sent: j.sent }; g.err = ''; out = 'smaller'; }
+    else if (j.code === 'key') { g.err = 'Google refused the link. Disconnect and paste it again.'; out = 'key'; }
+    else g.err = "Google couldn't save it. It will try again.";
+  } catch (e) { g.err = "Couldn't reach Google. It will try again next time."; }
+  gbBusy = false; save(); gbShow(); return out;
+}
+async function gbRestore(known) {
+  const g = S.gb; if (!g.link || gbBusy) return false;
+  gbBusy = true;
+  try {
+    const info = known || await gbGet(g.link, 'info');
+    if (!info.ok) throw new Error('refused');
+    if (info.empty) { toast('Nothing saved in Google yet'); return false; }
+    if (!confirm(`Restore your Google backup from ${fmtDate(info.at)}? It has ${wordW(info.workouts)}. Everything on this phone now will be replaced.`)) return false;
+    const j = await gbGet(g.link, 'latest'), p = j.ok ? JSON.parse(j.text) : null, d = p && p.data;
+    if (!valid(d)) throw new Error('bad backup');
+    wakeOff(); const link = g.link;
+    S = normalize(d); S.gb = { ...gbBlank(), link, at: info.at, count: d.sessions.length }; S.gb.sum = gbSum(); save();
+    ui = { ...ui, tab: 'today', settings: false, editDay: null, viewEx: null, viewSession: null }; render(true); toast('Backup restored');
+    return true;
+  } catch (e) { toast("Couldn't get your backup from Google. Try again."); return false; }
+  finally { gbBusy = false; }
+}
+async function gbConnect() {
+  const m = ($('#gbLink').value || '').match(GB_LINK);
+  if (!m) { toast("That doesn't look like your backup link"); return; }
+  if (gbBusy) return;
+  gbBusy = true; toast('Connecting...');
+  let info = null;
+  try { info = await gbGet(m[0], 'info'); } catch (e) { }
+  gbBusy = false;
+  if (!info) { toast("Couldn't reach Google. Check your signal and try again."); return; }
+  if (!info.ok) { toast('Google refused that link'); return; }
+  S.gb = { ...gbBlank(), link: m[0] }; save(); render();
+  if (!info.empty && info.workouts > S.sessions.length && await gbRestore(info)) return;
+  const r = await gbSync({ now: true });
+  if (r === 'ok') toast('Connected and saved to Google'); else if (r !== 'smaller') toast(S.gb.err || 'Connected');
+}
+
 // ---------- actions ----------
 function startWorkout(sp, d) {
   if (S.active) { toast('Finish or discard the workout in progress first'); ui.tab = 'today'; ui.settings = false; render(true); return; }
@@ -701,6 +779,7 @@ function finishWorkout() {
   S.sessions.push({ id: a.id, dayId: a.dayId, splitId: a.splitId, name: a.name, start: a.start, end: Date.now(), unit: a.unit, notes: (a.notes || '').trim(), entries });
   stopRest(); S.active = null; save();
   ui.tab = 'history'; ui.viewSession = a.id; ui.justSaved = true; render(true);
+  gbSync({ now: true });
 }
 async function exportData() {
   const text = JSON.stringify({ app: 'liftlog', version: APP_VERSION, exportedAt: new Date().toISOString(), data: S });
@@ -720,7 +799,7 @@ $('#importFile').addEventListener('change', async ev => {
     const p = JSON.parse(await f.text()); const d = p && p.app === 'liftlog' ? p.data : p;
     if (!valid(d)) throw new Error("that isn't a Lift Log backup");
     const when = p && p.exportedAt ? ' from ' + fmtDate(Date.parse(p.exportedAt)) : '';
-    if (confirm(`Restore the backup${when}? It has ${d.sessions.length} workout${d.sessions.length === 1 ? '' : 's'}. Everything on this phone now will be replaced.`)) { wakeOff(); S = normalize(d); save(); ui = { ...ui, tab: 'today', settings: false, editDay: null, viewEx: null, viewSession: null }; render(true); toast('Backup restored'); }
+    if (confirm(`Restore the backup${when}? It has ${d.sessions.length} workout${d.sessions.length === 1 ? '' : 's'}. Everything on this phone now will be replaced.`)) { wakeOff(); const keep = S.gb; keep.sum = ''; keep.conflict = null; S = normalize(d); S.gb = keep; save(); ui = { ...ui, tab: 'today', settings: false, editDay: null, viewEx: null, viewSession: null }; render(true); toast('Backup restored'); }
   } catch (e) { alert('Could not restore: ' + e.message); }
   finally { ev.target.value = ''; }
 });
@@ -787,6 +866,11 @@ const A = {
     const it = planItem(en); if (it) { it.sets = n; it.reps = reps; }
     closeSheet(); save(); render(); toast(it ? 'Target saved to your plan' : 'Target set for this workout');
   },
+  'gb-connect'() { gbConnect(); },
+  async 'gb-now'() { toast('Saving to Google...'); const r = await gbSync({ now: true }); if (r === 'ok') toast('Saved to Google'); else if (r !== 'smaller' && r !== '') toast(S.gb.err); },
+  'gb-restore'() { gbRestore(); },
+  async 'gb-force'() { const c = S.gb.conflict; if (c && !confirm(`Save this phone's ${wordW(S.sessions.length)} as your newest backup? Your older copies stay in Google Drive.`)) return; const r = await gbSync({ now: true, force: true }); toast(r === 'ok' ? 'Saved to Google' : S.gb.err || 'Try again'); },
+  'gb-disconnect'() { if (confirm('Stop saving to Google? Your backups stay in your Drive.')) { S.gb = gbBlank(); save(); render(); } },
   'calc-open'(el) { openCalc(+el.dataset.e, +el.dataset.s); },
   'calc-bar'(el) { sheet.c.bar = el.dataset.g === 'None' ? 0 : +el.dataset.g; drawCalc(); },
   'calc-plate'(el) { sheet.c.plates.push(+el.dataset.p); drawCalc(); },
@@ -885,6 +969,7 @@ document.addEventListener('keydown', ev => {
   const el = ev.target;
   if ((el.id === 'tgSets' || el.id === 'tgReps') && sheet) { ev.preventDefault(); A['target-save'](); return; }
   if (el.id === 'calcOther') { ev.preventDefault(); el.blur(); return; }
+  if (el.id === 'gbLink') { ev.preventDefault(); gbConnect(); return; }
   if (el.id === 'sheetText' && sheet) { ev.preventDefault(); const t = sheet.type; A[t === 'newsplit' ? 'create-split' : t === 'exform' ? 'exform-save' : 'sheet-save'](); return; }
   if (el.dataset && el.dataset.in === 'w') { ev.preventDefault(); const r = document.querySelector(`input[data-in="r"][data-e="${el.dataset.e}"][data-s="${el.dataset.s}"]`); if (r) r.focus(); return; }
   if (el.dataset && el.dataset.in === 'r') { ev.preventDefault(); el.blur(); }
@@ -897,6 +982,7 @@ setInterval(() => { const el = $('#elapsed'); if (el && S.active) el.textContent
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then(p => { ui.persisted = p; }).catch(() => { });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
 render(true);
+gbSync();
 </script>
 </body>
 </html>
