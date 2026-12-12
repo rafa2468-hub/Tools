@@ -57,8 +57,8 @@ dl{margin:0}dt{font-weight:650;margin-top:12px}dt:first-child{margin-top:0}dd{ma
 <p>If a box says <b class="ui">You're currently signed in as</b> and an address, check it's your Gmail. If it isn't, click <b class="ui">Change account</b>. Then click <b class="ui">OK</b>.</p>
 </li>
 <li class="card">
-<p><b>Paste the script.</b> You'll see <b class="ui">Untitled project</b> and a few lines of code. Click in the code, press <kbd>Ctrl</kbd>+<kbd>A</kbd> to select it all, then <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste over it.</p>
-<p class="small">On a Mac: <kbd>⌘ Cmd</kbd>+<kbd>A</kbd>, then <kbd>⌘ Cmd</kbd>+<kbd>V</kbd>.</p>
+<p><b>Paste the script.</b> You'll see <b class="ui">Untitled project</b> and a few lines of code. Click in the code, press <kbd>⌘ Cmd</kbd>+<kbd>A</kbd> to select it all, then <kbd>⌘ Cmd</kbd>+<kbd>V</kbd> to paste over it.</p>
+<p class="small">On Windows: <kbd>Ctrl</kbd>+<kbd>A</kbd>, then <kbd>Ctrl</kbd>+<kbd>V</kbd>.</p>
 </li>
 <li class="card">
 <p><b>Save.</b> Click the save icon (the little disk) just above the code. Wait until the top says <b class="ui">Saved to Drive</b>.</p>
@@ -88,7 +88,7 @@ dl{margin:0}dt{font-weight:650;margin-top:12px}dt:first-child{margin-top:0}dd{ma
 </li>
 <li class="card">
 <p><b>Get your link by email.</b> Google shows <b class="ui">Deployment successfully updated.</b> Under <b class="ui">Web app</b>, click the long blue address under <b class="ui">URL</b>.</p>
-<p class="small">If nothing opens, click the <b class="ui">Copy</b> under that address (not the one under Deployment ID), paste it into a new tab and press <kbd>Enter</kbd>.</p>
+<p class="small">If nothing opens, click the <b class="ui">Copy</b> under that address (not the one under Deployment ID), paste it into a new tab and press <kbd>Return</kbd>.</p>
 <p>The new tab should say <b class="ui">Done. Check your Gmail for "Lift Log backup link".</b> Back in the other tab, click <b class="ui">Done</b>. That's the computer part finished.</p>
 </li>
 </ol>
@@ -143,7 +143,7 @@ dl{margin:0}dt{font-weight:650;margin-top:12px}dt:first-child{margin-top:0}dd{ma
     show.open = true; box.focus(); box.select();
     var done = false; try { done = document.execCommand('copy'); } catch (e) { }
     if (done) say('Copied. Now go to step 2.', true);
-    else say('Your browser blocked the copy. The script is selected below: press Ctrl+C (on a Mac, Cmd+C).');
+    else say('Your browser blocked the copy. The script is selected below: press Cmd+C (on Windows, Ctrl+C).');
   }
   btn.addEventListener('click', function () {
     if (!code) return;
