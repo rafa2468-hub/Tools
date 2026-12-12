@@ -63,7 +63,9 @@ const CODE = fs.readFileSync(path.join(APP, 'backup', 'Code.gs'), 'utf8').replac
   await p.locator('#copy').click(); await p.waitForTimeout(200);
   const sel = await p.evaluate(() => { const t = document.querySelector('#code'); return { open: document.querySelector('#show').open, all: t.selectionStart === 0 && t.selectionEnd === t.value.length && t.value.length > 0, focus: document.activeElement === t }; });
   ok(sel.open && sel.all && sel.focus, 'blocked clipboard: script box opens with everything selected', sel);
-  ok(/blocked the copy.*Ctrl\+C/.test(await p.locator('#status').innerText()), 'blocked clipboard: says press Ctrl+C');
+  ok(/blocked the copy.*press Cmd\+C \(on Windows, Ctrl\+C\)/.test(await p.locator('#status').innerText()), 'blocked clipboard: says press Cmd+C, Ctrl+C on Windows');
+  const paste = p.locator('ol.steps').first().locator('li').nth(2).locator('p');
+  ok(/⌘ Cmd\+A.*⌘ Cmd\+V/.test(await paste.nth(0).innerText()) && /^On Windows: Ctrl\+A, then Ctrl\+V\.$/.test(await paste.nth(1).innerText()), 'paste step leads with the Mac keys, Windows keys below');
   await shot(p, 'setup-blocked.png'); await p.context().close();
 
   // 4. Script fails to load
