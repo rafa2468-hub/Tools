@@ -14,7 +14,8 @@ const server = http.createServer((req, res) => {
   // GitHub Pages serves .gs as application/octet-stream; do the same.
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream' }); fs.createReadStream(f).pipe(res);
 });
-const CODE = fs.readFileSync(path.join(APP, 'backup', 'Code.gs'), 'utf8');
+// Compared with LF endings: a Windows checkout (core.autocrlf) gives Code.gs CRLF, while Pages serves the LF blob.
+const CODE = fs.readFileSync(path.join(APP, 'backup', 'Code.gs'), 'utf8').replace(/\r\n/g, '\n');
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const BASE = `http://127.0.0.1:${server.address().port}`, URL = BASE + '/backup/';
@@ -34,7 +35,7 @@ const CODE = fs.readFileSync(path.join(APP, 'backup', 'Code.gs'), 'utf8');
   let p = await open();
   await p.waitForFunction(() => !document.querySelector('#copy').disabled, null, { timeout: 5000 }).catch(() => { });
   ok(await p.locator('#copy').isEnabled(), 'button enabled once the script has loaded');
-  ok(await p.locator('#code').inputValue() === CODE, 'the shown script equals Code.gs exactly');
+  ok((await p.locator('#code').inputValue()).replace(/\r\n/g, '\n') === CODE, 'the shown script equals Code.gs exactly');
   await p.locator('#copy').click(); await p.waitForTimeout(200);
   const clip = await p.evaluate(() => navigator.clipboard.readText());
   // The Windows clipboard turns LF into CRLF on the way back out; the Apps Script editor turns it back (checked 2026-12-12).
