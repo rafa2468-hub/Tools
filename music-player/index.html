@@ -1168,7 +1168,7 @@
 <script>
 "use strict";
 
-const APP_VERSION = '2.0.2';
+const APP_VERSION = '2.1.0';
 
 /* ---------- Crash capture ----------
    The Capacitor WebView gives us no console, so persist any uncaught JS error
@@ -2321,6 +2321,196 @@ function jfItemToTrack(item, config) {
   };
 }
 
+/* ---------- Saved copy of the Jellyfin library (v2.1.0) ---------- */
+// Before v2.1.0 nothing of the Jellyfin library was kept between launches, so
+// every cold start waited for the whole song list (about 9,000 songs, 4 s at
+// home on 2026-11-01) before the screen filled. Now every good refresh saves
+// the songs and playlists here, and the next start shows that copy at once and
+// refreshes from the server in the background (setActiveSource). It is its own
+// database, so the main one's version never changes and an old open tab can't
+// block an upgrade. Everything here fails open: no usable copy just means the
+// old wait. Songs are stored as slimmed Jellyfin items, not finished tracks,
+// so the stream links are rebuilt with the current token.
+const JF_CACHE_DB = 'music-player-jfcache';
+const JF_CACHE_STORE = 'library';
+const JF_CACHE_FORMAT = 1;          // bump when jfItemToTrack reads a new item field
+const JF_CACHE_READ_MS = 5000;      // a start-up read slower than this gives up
+const JF_CACHE_WRITE_MS = 60000;
+// The item fields jfItemToTrack reads (the v2.1.0 test checks that a slim item
+// makes the same track as the full one).
+const JF_CACHE_FIELDS = ['Id', 'Name', 'Artists', 'AlbumArtist', 'Album', 'FolderAlbum', 'Path', 'AlbumId',
+  'Container', 'AlbumPrimaryImageTag', 'DateCreated', 'IndexNumber', 'ParentIndexNumber', 'RunTimeTicks',
+  'NormalizationGain', 'AlbumNormalizationGain'];
+let _jfCacheDb = null;
+let _jfPlaylistSaveTimer = null;
+
+function slimJfItem(it) {
+  const s = {};
+  for (const k of JF_CACHE_FIELDS) if (it[k] !== undefined && it[k] !== null) s[k] = it[k];
+  if (Array.isArray(it.ArtistItems)) s.ArtistItems = it.ArtistItems.map(a => ({ Id: a.Id, Name: a.Name }));
+  if (it.ImageTags && it.ImageTags.Primary) s.ImageTags = { Primary: it.ImageTags.Primary };
+  if (it.UserData && it.UserData.IsFavorite) s.UserData = { IsFavorite: true };
+  return s;
+}
+function jfCacheKey(cfg) {
+  return JF.trimUrl(cfg.serverUrl) + '|' + cfg.userId;
+}
+function withTimeout(promise, ms, what) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(what + ' took over ' + (ms / 1000) + ' s')), ms);
+    promise.then(v => { clearTimeout(timer); resolve(v); }, e => { clearTimeout(timer); reject(e); });
+  });
+}
+function openJfCacheDb() {
+  if (_jfCacheDb) return Promise.resolve(_jfCacheDb);
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined' || !indexedDB) { reject(new Error('no IndexedDB')); return; }
+    const req = indexedDB.open(JF_CACHE_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(JF_CACHE_STORE)) db.createObjectStore(JF_CACHE_STORE, { keyPath: 'key' });
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => { try { db.close(); } catch (e) { /* ignore */ } _jfCacheDb = null; };
+      _jfCacheDb = db;
+      resolve(db);
+    };
+    req.onerror = () => reject(req.error || new Error('could not open'));
+  });
+}
+// One transaction on the store; resolves with the last request's result once
+// the transaction has completed.
+function jfCacheTx(mode, ms, fn) {
+  return withTimeout(openJfCacheDb().then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction(JF_CACHE_STORE, mode);
+    const req = fn(tx.objectStore(JF_CACHE_STORE));
+    tx.oncomplete = () => resolve(req ? req.result : undefined);
+    tx.onerror = () => reject(tx.error || new Error('transaction failed'));
+    tx.onabort = () => reject(tx.error || new Error('transaction aborted'));
+  })), ms, 'saved library');
+}
+function jfPlaylistsForCache() {
+  return state.jellyfin.playlists.map(p => ({
+    id: p.id,
+    name: p.name,
+    trackIds: Array.isArray(p.trackIds) ? p.trackIds.slice() : [],
+    entryIds: Array.isArray(p.entryIds) ? p.entryIds.slice() : [],
+    trackCount: p.trackCount || 0,
+    loaded: !!p.loaded,
+  }));
+}
+function cacheErrText(e) {
+  return String((e && e.message) || e || 'failed').slice(0, 120);
+}
+// After a refresh: replaces everything saved (another server or user's copy
+// included) with this library.
+async function saveJellyfinCache(slimItems) {
+  const cfg = state.jellyfin.config;
+  if (!cfg.serverUrl || !cfg.userId || !Array.isArray(slimItems)) return;
+  const key = jfCacheKey(cfg);
+  const savedAt = Date.now();
+  const playlists = jfPlaylistsForCache();
+  const t0 = Date.now();
+  try {
+    await jfCacheTx('readwrite', JF_CACHE_WRITE_MS, store => {
+      store.clear();
+      store.put({ key: key + '|playlists', format: JF_CACHE_FORMAT, savedAt, playlists });
+      return store.put({ key: key + '|songs', format: JF_CACHE_FORMAT, savedAt, items: slimItems });
+    });
+    nativeLog(`library saved on the phone: ${slimItems.length.toLocaleString('en-US')} songs, ` +
+      `${playlists.length} playlists (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+  } catch (e) {
+    if (String(e && e.message) !== 'no IndexedDB') nativeLog('library not saved on the phone: ' + cacheErrText(e));
+  }
+}
+// Playlist contents load after the song list (warmPlaylists, or on opening
+// one), so they are saved again, debounced, when they arrive.
+function saveJellyfinPlaylistsSoon() {
+  if (_jfPlaylistSaveTimer) clearTimeout(_jfPlaylistSaveTimer);
+  _jfPlaylistSaveTimer = setTimeout(async () => {
+    _jfPlaylistSaveTimer = null;
+    const cfg = state.jellyfin.config;
+    if (!cfg.serverUrl || !cfg.userId || !state.jellyfin.cacheItems) return;
+    const key = jfCacheKey(cfg);
+    try {
+      await jfCacheTx('readwrite', JF_CACHE_WRITE_MS, store =>
+        store.put({ key: key + '|playlists', format: JF_CACHE_FORMAT, savedAt: Date.now(), playlists: jfPlaylistsForCache() }));
+    } catch (e) { /* the next refresh saves them again */ }
+  }, 2000);
+}
+async function clearJellyfinCache() {
+  state.jellyfin.cacheItems = null;
+  if (_jfPlaylistSaveTimer) { clearTimeout(_jfPlaylistSaveTimer); _jfPlaylistSaveTimer = null; }
+  try { await jfCacheTx('readwrite', JF_CACHE_WRITE_MS, store => store.clear()); } catch (e) { /* ignore */ }
+}
+function fmtAge(ms) {
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 60) return m + ' min';
+  const h = Math.round(m / 60);
+  if (h < 48) return h + ' h';
+  return Math.round(h / 24) + ' days';
+}
+// Start-up: fills state.jellyfin from the saved copy. True when it did.
+async function loadJellyfinCache() {
+  const cfg = state.jellyfin.config;
+  if (!cfg.serverUrl || !cfg.userId) return false;
+  const key = jfCacheKey(cfg);
+  const t0 = Date.now();
+  try {
+    let songs = null;
+    let pls = null;
+    await jfCacheTx('readonly', JF_CACHE_READ_MS, store => {
+      const a = store.get(key + '|songs');
+      const b = store.get(key + '|playlists');
+      a.onsuccess = () => { songs = a.result || null; };
+      b.onsuccess = () => { pls = b.result || null; };
+      return null;
+    });
+    if (!songs || songs.format !== JF_CACHE_FORMAT || !Array.isArray(songs.items) || songs.items.length === 0) {
+      nativeLog('no saved library on the phone yet, loading it from Jellyfin');
+      return false;
+    }
+    const tracks = songs.items.map(it => jfItemToTrack(it, cfg));
+    state.jellyfin.tracks = tracks;
+    state.jellyfin.cacheItems = songs.items;
+    state.jellyfin.playlists.length = 0;
+    if (pls && pls.format === JF_CACHE_FORMAT && Array.isArray(pls.playlists)) {
+      for (const p of pls.playlists) {
+        state.jellyfin.playlists.push({
+          id: p.id,
+          name: p.name || '(unnamed)',
+          trackIds: Array.isArray(p.trackIds) ? p.trackIds : [],
+          entryIds: Array.isArray(p.entryIds) ? p.entryIds : [],
+          trackCount: p.trackCount || 0,
+          source: 'jellyfin',
+          loaded: !!p.loaded,
+          // A saved list is shown, but the background refresh loads it again
+          // (syncJellyfin), as a cold start always did: a playlist edited on
+          // the server with the same song count would otherwise stay old.
+          fromCache: true,
+        });
+      }
+    }
+    // The background refresh brings the playlists if they weren't saved, so
+    // setActiveSource doesn't wait for them here.
+    state.jellyfin.playlistsLoaded = true;
+    state.jellyfin.lastSync = 0;
+    finishJellyfinLibrary(tracks, state.jellyfin.playlists);
+    nativeLog(`library from the phone's saved copy: ${tracks.length.toLocaleString('en-US')} songs, ` +
+      `${state.jellyfin.playlists.length} playlists (saved ${fmtAge(Date.now() - (songs.savedAt || 0))} ago, ` +
+      `read in ${((Date.now() - t0) / 1000).toFixed(1)} s); refreshing from Jellyfin in the background`);
+    return true;
+  } catch (e) {
+    state.jellyfin.tracks = [];
+    state.jellyfin.cacheItems = null;
+    state.jellyfin.playlists.length = 0;
+    state.jellyfin.playlistsLoaded = false;
+    if (String(e && e.message) !== 'no IndexedDB') nativeLog('saved library not used: ' + cacheErrText(e));
+    return false;
+  }
+}
+
 async function syncJellyfin(opts) {
   breadcrumb('syncJellyfin');
   opts = opts || {};
@@ -2345,10 +2535,12 @@ async function syncJellyfin(opts) {
   const startPlayingId = state.playingTrack ? state.playingTrack.id : null;
   const startQueue = state.queue.join('\n');
   let changedMeanwhile = false;
-  nativeLog('library refresh started (' + (silent ? 'app opened' : feedback ? 'Refresh tapped' : 'start-up') + ')');
+  nativeLog('library refresh started (' + (opts.why || (silent ? 'app opened' : feedback ? 'Refresh tapped' : 'start-up')) + ')');
 
   try {
     const items = await JF.fetchAllAudio(cfg);
+    // v2.1.0: what gets saved on the phone (saveJellyfinCache, below).
+    const slimItems = items.map(slimJfItem);
     const tracks = items.map(it => jfItemToTrack(it, cfg));
     state.jellyfin.tracks = tracks;
     state.jellyfin.lastSync = Date.now();
@@ -2373,6 +2565,9 @@ async function syncJellyfin(opts) {
           trackCount: childCount,
           source: 'jellyfin',
           loaded: !!keepCache,
+          // v2.1.0: a list from the phone's saved copy stays on screen, but
+          // warmPlaylists loads it again, as a cold start always did.
+          fromCache: !!(keepCache && old.fromCache),
         });
       }
       state.jellyfin.playlistsLoaded = true;
@@ -2430,6 +2625,10 @@ async function syncJellyfin(opts) {
     nativeLog(`library refresh done in ${secs()} s: ${tracks.length.toLocaleString('en-US')} songs` +
       (changedMeanwhile ? ', song or queue changed meanwhile (kept)' : ''));
     if (feedback) showToast(`Loaded ${tracks.length} Jellyfin track${tracks.length === 1 ? '' : 's'}`);
+    // v2.1.0: keep this copy for the next start. A refresh that lands after a
+    // disconnect (config gone) saves nothing.
+    state.jellyfin.cacheItems = slimItems;
+    if (cfg === state.jellyfin.config && cfg.accessToken) setTimeout(() => saveJellyfinCache(slimItems), 1500);
     if (state.source === 'jellyfin') warmPlaylists();
     return true;
   } catch (err) {
@@ -2455,6 +2654,7 @@ async function setActiveSource(nextSource, opts) {
   breadcrumb('setActiveSource ' + nextSource);
   const initial = !!(opts && opts.initial);
   if (state.source === nextSource && !(opts && opts.force)) return;
+  let refreshAfterBoot = false;  // v2.1.0: the library came from the saved copy
 
   // Switching the browse source changes only the library on screen — it does
   // NOT interrupt playback. You can browse Local while a Jellyfin track keeps
@@ -2493,13 +2693,18 @@ async function setActiveSource(nextSource, opts) {
     }
     if (state.jellyfin.tracks.length === 0) {
       state.tracks = [];
-      if (!state.playingTrack) subtitleEl.textContent = 'Loading your Jellyfin library…';
-      render();
-      applySourceUI();
-      const ok = await syncJellyfin({ feedback: false });
-      if (!ok) {
-        if (!state.playingTrack) subtitleEl.textContent = 'Could not reach Jellyfin';
-        return;
+      // v2.1.0: the phone's saved copy first; the server is asked in the
+      // background once the screen is up (end of this function).
+      refreshAfterBoot = await loadJellyfinCache();
+      if (!refreshAfterBoot) {
+        if (!state.playingTrack) subtitleEl.textContent = 'Loading your Jellyfin library…';
+        render();
+        applySourceUI();
+        const ok = await syncJellyfin({ feedback: false });
+        if (!ok) {
+          if (!state.playingTrack) subtitleEl.textContent = 'Could not reach Jellyfin';
+          return;
+        }
       }
     }
     // Fetch playlists once per session (Refresh re-fetches).
@@ -2538,6 +2743,10 @@ async function setActiveSource(nextSource, opts) {
 
   render();
   applySourceUI();
+  // Quiet: no spinner, and no error toast when offline (the saved copy stays).
+  if (refreshAfterBoot && state.source === 'jellyfin') {
+    syncJellyfin({ feedback: false, silent: true, why: 'start-up, in the background' });
+  }
 }
 
 function applySourceUI() {
@@ -3633,9 +3842,9 @@ async function warmPlaylists() {
   let loaded = 0;
   try {
     for (const p of state.jellyfin.playlists.slice()) {
-      if (p.loaded || p.loading || p.loadFailed) continue;
+      if ((p.loaded && !p.fromCache) || p.loading || p.loadFailed) continue;
       await ensurePlaylistLoaded(p, true);
-      if (p.loaded) loaded++;
+      if (p.loaded && !p.fromCache) loaded++;
       if (state.source !== 'jellyfin') return;
     }
   } finally { _warmingPlaylists = false; }
@@ -4056,6 +4265,7 @@ async function handleSettingsAction(act) {
     if (!confirm('Disconnect from Jellyfin? The cached library will be cleared from this device.')) return;
     await JF.logout(state.jellyfin.config);
     clearJellyfinConfig();
+    await clearJellyfinCache();  // v2.1.0: the saved copy goes too
     state.jellyfin.tracks = [];
     state.jellyfin.playlists.length = 0;
     state.jellyfin.playlistsLoaded = false;
@@ -4309,7 +4519,8 @@ async function createPlaylist(name) {
 }
 
 async function ensurePlaylistLoaded(playlist, quiet) {
-  if (playlist.source !== 'jellyfin' || playlist.loaded) return;
+  // A list shown from the phone's saved copy (v2.1.0) still loads once.
+  if (playlist.source !== 'jellyfin' || (playlist.loaded && !playlist.fromCache)) return;
   if (playlist.loadFailed) return; // don't hammer a server we know is unreachable
   if (playlist.loading) return;    // re-entry guard so render+click can't double-fetch
   playlist.loading = true;
@@ -4320,6 +4531,8 @@ async function ensurePlaylistLoaded(playlist, quiet) {
     playlist.trackCount = items.length;
     playlist.loaded = true;
     playlist.loadFailed = false;
+    playlist.fromCache = false;
+    saveJellyfinPlaylistsSoon();  // v2.1.0
   } catch (e) {
     console.error('Load playlist items failed', e);
     playlist.loadFailed = true; // breaks the renderPlaylistDetail retry loop
